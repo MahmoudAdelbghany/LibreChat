@@ -14,6 +14,7 @@ import { isStatefulCodeEnvironmentToolName } from '~/agents/hitl/byom';
 import { AGENT_BUILDER_READ_TOOL_NAMES } from '~/agents/builder';
 import { CHECK_BACKGROUND_TASK_NAME } from '~/agents/background';
 import { WATCH_TOOLS } from '~/agents/events/controls';
+import { getMCPSignInRunner } from '~/mcp/signin';
 import { RunGrantPolicyError } from './policy';
 
 const MEMORY_TOOL_NAMES = new Set<string>([SET_MEMORY_TOOL_NAME, DELETE_MEMORY_TOOL_NAME]);
@@ -80,6 +81,8 @@ export function createRunPolicy(
   const leftOut = new Map<string, Set<string>>();
   const isLeftOut = (agentId: string, name: string, tool: PolicyTool): boolean => {
     if (!execution.enrolled) return false;
+    /** Stands for tools the owner did allow, and does nothing but report the missing sign-in. */
+    if (getMCPSignInRunner(tool)) return false;
     const servers = [tool.mcpRawServerName, tool.serverName].filter((server): server is string =>
       Boolean(server),
     );

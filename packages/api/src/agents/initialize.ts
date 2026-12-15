@@ -78,6 +78,7 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { MCPSignIn } from '~/mcp/signin';
 import {
   injectSkillCatalog,
   resolveSkillCatalog,
@@ -142,7 +143,9 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -157,7 +160,6 @@ import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
-import { narrowGrantedTools } from '~/agents/authority/execution';
 import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
@@ -1055,6 +1057,8 @@ export interface InitializeAgentParams {
     /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
     agentBuilderEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
+    /** MCP servers the load went without because the user has to sign in. */
+    mcpSignIns?: MCPSignIn[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
     oauthActionToolNames?: string[];
@@ -2472,6 +2476,7 @@ export async function initializeAgent(
     deferredToolsEnabled,
     agentBuilderEnabled,
     mcpToolAliases,
+    mcpSignIns: loadedSignIns,
     actionsEnabled,
     oauthActionToolNames,
     tools: structuredTools,
@@ -2490,6 +2495,7 @@ export async function initializeAgent(
     toolDefinitions: [],
     hasDeferredTools: false,
     mcpToolAliases: [],
+    mcpSignIns: undefined,
     actionsEnabled: undefined,
     oauthActionToolNames: undefined,
     primedCodeFiles: undefined,
@@ -3081,6 +3087,40 @@ export async function initializeAgent(
     toolRegistry = deferral.toolRegistry;
     hasDeferredTools = deferral.hasDeferredTools;
   }
+
+  /**
+   * One tool for each MCP server this agent goes without until its user signs in. Last, so
+   * that no pass above labels, defers or backgrounds it, and an agent without any keeps the
+   * exact definitions it had.
+   */
+  ({ toolDefinitions, toolRegistry } = registerMCPSignInTools({
+    signIns: [
+      ...(loadedSignIns ?? []),
+      ...unattendedMCPSignIns(omittedSignInServers(params.req, agent.id, requestedToolNames)),
+    ],
+    toolDefinitions,
+    toolRegistry,
+    selected: requestedToolNames,
+    toolOptions: agent.tool_options,
+    canAddTools: agent.sdk_runtime == null,
+    defer: (added) => {
+      if (!deferralEnabled) {
+        return added;
+      }
+      const deferral = applyDeferredToolLoading({
+        toolDefinitions: added.toolDefinitions,
+        toolRegistry: added.toolRegistry,
+        toolOptions: agent.tool_options,
+        capabilityToolNames,
+        provider: agent.provider,
+      });
+      return {
+        ...added,
+        toolDefinitions: deferral.toolDefinitions,
+        toolRegistry: deferral.toolRegistry ?? added.toolRegistry,
+      };
+    },
+  }));
 
   const hasFinalAgentTools =
     (structuredTools?.length ?? 0) > 0 || (toolDefinitions?.length ?? 0) > 0;
